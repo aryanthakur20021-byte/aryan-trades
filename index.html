@@ -1734,7 +1734,7 @@
         '<div class="field-row"><div class="field"><label>Old stock — weight (kg)</label><input type="number" id="sOKg" inputmode="decimal" enterkeyhint="next" step="0.01" placeholder="0"></div>' +
         '<div class="field"><label>Old stock — rate (₹/kg)</label><input type="number" id="sORate" inputmode="decimal" enterkeyhint="next" step="0.01" value="'+(num(db.rates[addDays(date, -1)])||num(db.rates[date])||'')+'"></div></div>' +
         '<div class="calc-line"><span>Total sale</span><b class="num" id="sTot"></b></div>') +
-      '<p class="hint" style="margin:-6px 0 12px;">'+(s?'':'One line per client: weight and the rate it was sold at. Each line shows on the jeep bill. If some of it was yesterday’s leftover at another rate, put that in “Old stock”. ')+'Money the driver gives is entered with “Money”.</p>' +
+      '<p class="hint" style="margin:-6px 0 12px;">'+(s?'':'One line per client: type the weight, press Enter, check the rate, press Enter — the next client opens. Press Enter on an empty weight to save. Each line shows on the jeep bill. If some of it was yesterday’s leftover at another rate, put that in “Old stock”. ')+'Money the driver gives is entered with “Money”.</p>' +
       '<div class="btn-row">'+(s?'<button class="btn btn-danger" id="sDel">Delete</button>':'')+'<button class="btn btn-primary" id="sSave">Save</button></div>';
     openSheet(html, function(root){
       function hint(){
@@ -1765,6 +1765,21 @@
       if(!s){
         addLine(false);
         f(root,'sAddLine').onclick = function(){ addLine(true); };
+        /* Keyboard Enter: weight → rate → next client's weight, and so on.
+           Enter on an empty weight in the last line saves everything. */
+        f(root,'sLines').addEventListener('keydown', function(e){
+          if(e.key !== 'Enter') return;
+          var el = e.target.closest('.s-line'); if(!el) return;
+          e.preventDefault(); e.stopPropagation();
+          var next = el.nextElementSibling;
+          if(e.target.classList.contains('lk')){
+            if(e.target.value !== ''){ var r = el.querySelector('.lr'); r.focus(); r.select(); }
+            else if(!next && lines().some(function(l){ return l.k > 0; })) f(root,'sSave').click();
+            return;
+          }
+          if(next) next.querySelector('.lk').focus(); else addLine(true);
+        });
+        f(root,'sLines').addEventListener('focusin', function(e){ if(e.target.classList.contains('lr')) e.target.select(); });
         f(root,'sOKg').addEventListener('input', tot); f(root,'sORate').addEventListener('input', tot); tot();
       } else {
         var fromRate = function(){ f(root,'sAmt').value = r2(num(f(root,'sKg').value) * num(f(root,'sRate').value)) || ''; };

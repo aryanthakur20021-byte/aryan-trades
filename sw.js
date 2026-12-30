@@ -1,4 +1,4 @@
-﻿const CACHE = 'aryan-traders-v7';
+﻿const CACHE = 'aryan-traders-v8';
 const ASSETS = ['./index.html', './manifest.json', './icon.svg', './icon-192.png', './xlsx.min.js'];
 
 self.addEventListener('install', (e) => {
