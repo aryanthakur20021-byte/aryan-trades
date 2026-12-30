@@ -1724,15 +1724,17 @@
       '<div class="field-row"><div class="field"><label>Date</label><input type="date" id="sDate" value="'+date+'"></div>' +
       '<div class="field"><label>Jeep</label><select id="sJeep">'+jeepOptions(jid0)+'</select></div></div>' +
       '<div class="calc-line" id="sHint"></div>' +
-      '<div class="field-row"><div class="field"><label>Birds (optional)</label><input type="number" id="sBirds" inputmode="numeric" enterkeyhint="next" value="'+(s&&s.birds?s.birds:'')+'"></div>' +
+      (s ? '' : '<div class="blk-t" style="margin:0 0 8px;">Weight sold to each client</div><div id="sLines"></div>' +
+        '<button class="btn btn-ghost" id="sAddLine" style="margin-bottom:14px;">+ Add another client</button>') +
+      (!s ? '' : '<div class="field-row"><div class="field"><label>Birds (optional)</label><input type="number" id="sBirds" inputmode="numeric" enterkeyhint="next" value="'+(s&&s.birds?s.birds:'')+'"></div>' +
       '<div class="field"><label>Weight sold (kg)</label><input type="number" id="sKg" inputmode="decimal" enterkeyhint="next" step="0.01" value="'+(s?s.kg:'')+'"></div></div>' +
       '<div class="field-row"><div class="field"><label>Rate (₹/kg)</label><input type="number" id="sRate" inputmode="decimal" enterkeyhint="next" step="0.01" value="'+(s?s.rate:(num(db.rates[date])||''))+'"></div>' +
-      '<div class="field"><label>Sale amount ₹</label><input type="number" id="sAmt" inputmode="decimal" enterkeyhint="next" value="'+(s?s.amount:'')+'"></div></div>' +
+      '<div class="field"><label>Sale amount ₹</label><input type="number" id="sAmt" inputmode="decimal" enterkeyhint="next" value="'+(s?s.amount:'')+'"></div></div>') +
       (s ? '' : '<div class="blk-t" style="margin:0 0 8px;">Old stock in this sale (yesterday’s leftover) — only if the rate was different</div>' +
         '<div class="field-row"><div class="field"><label>Old stock — weight (kg)</label><input type="number" id="sOKg" inputmode="decimal" enterkeyhint="next" step="0.01" placeholder="0"></div>' +
         '<div class="field"><label>Old stock — rate (₹/kg)</label><input type="number" id="sORate" inputmode="decimal" enterkeyhint="next" step="0.01" value="'+(num(db.rates[addDays(date, -1)])||num(db.rates[date])||'')+'"></div></div>' +
         '<div class="calc-line"><span>Total sale</span><b class="num" id="sTot"></b></div>') +
-      '<p class="hint" style="margin:-6px 0 12px;">'+(s?'':'Top = weight sold at today’s rate. If some of it was yesterday’s leftover at another rate, put that weight and rate in “Old stock”. ')+'Money the driver gives is entered with “Money”.</p>' +
+      '<p class="hint" style="margin:-6px 0 12px;">'+(s?'':'One line per client: weight and the rate it was sold at. Each line shows on the jeep bill. If some of it was yesterday’s leftover at another rate, put that in “Old stock”. ')+'Money the driver gives is entered with “Money”.</p>' +
       '<div class="btn-row">'+(s?'<button class="btn btn-danger" id="sDel">Delete</button>':'')+'<button class="btn btn-primary" id="sSave">Save</button></div>';
     openSheet(html, function(root){
       function hint(){
@@ -1741,33 +1743,60 @@
         f(root,'sHint').innerHTML = '<span>Jeep has (after returns/dead)</span><b class="num">'+kg(left)+'</b>';
       }
       function oAmt(){ return s ? 0 : r2(num(f(root,'sOKg').value) * num(f(root,'sORate').value)); }
-      function tot(){ if(!s) f(root,'sTot').textContent = kg(num(f(root,'sKg').value) + num(f(root,'sOKg').value))+' · '+money(num(f(root,'sAmt').value) + oAmt()); }
-      function fromRate(){ f(root,'sAmt').value = r2(num(f(root,'sKg').value) * num(f(root,'sRate').value)) || ''; tot(); }
-      function fromAmt(){ var k = num(f(root,'sKg').value); if(k > 0) f(root,'sRate').value = r2(num(f(root,'sAmt').value) / k); tot(); }
-      if(!s){ f(root,'sOKg').addEventListener('input', tot); f(root,'sORate').addEventListener('input', tot); tot(); }
-      f(root,'sKg').addEventListener('input', fromRate); f(root,'sRate').addEventListener('input', fromRate); f(root,'sAmt').addEventListener('input', fromAmt);
+      function lines(){ return Array.prototype.map.call(root.querySelectorAll('.s-line'), function(el){ var k = num(el.querySelector('.lk').value), r = num(el.querySelector('.lr').value); return { k:k, r:r, a:r2(k*r) }; }); }
+      function tot(){
+        if(s) return;
+        var ls = lines();
+        root.querySelectorAll('.s-line').forEach(function(el, i){ el.querySelector('.la').textContent = ls[i].a ? money(ls[i].a) : '—'; });
+        f(root,'sTot').textContent = kg(sum(ls,'k') + num(f(root,'sOKg').value))+' · '+money(sum(ls,'a') + oAmt());
+      }
+      function addLine(focus){
+        var box = f(root,'sLines'), n = box.children.length + 1, last = box.lastElementChild;
+        var rate = last ? last.querySelector('.lr').value : (num(db.rates[f(root,'sDate').value || date]) || '');
+        var el = document.createElement('div'); el.className = 's-line';
+        el.innerHTML = '<div class="field-row" style="align-items:flex-end;"><div class="field"><label>Client '+n+' — weight (kg)</label><input type="number" class="lk" inputmode="decimal" enterkeyhint="next" step="0.01"></div>' +
+          '<div class="field"><label>Rate (₹/kg)</label><input type="number" class="lr" inputmode="decimal" enterkeyhint="next" step="0.01" value="'+esc(rate)+'"></div></div>' +
+          '<div class="calc-line" style="margin-top:-8px;"><span>Amount</span><b class="num la">—</b></div>';
+        box.appendChild(el);
+        el.querySelectorAll('input').forEach(function(x){ x.addEventListener('input', tot); });
+        if(focus) el.querySelector('.lk').focus();
+        tot();
+      }
+      if(!s){
+        addLine(false);
+        f(root,'sAddLine').onclick = function(){ addLine(true); };
+        f(root,'sOKg').addEventListener('input', tot); f(root,'sORate').addEventListener('input', tot); tot();
+      } else {
+        var fromRate = function(){ f(root,'sAmt').value = r2(num(f(root,'sKg').value) * num(f(root,'sRate').value)) || ''; };
+        var fromAmt = function(){ var k = num(f(root,'sKg').value); if(k > 0) f(root,'sRate').value = r2(num(f(root,'sAmt').value) / k); };
+        f(root,'sKg').addEventListener('input', fromRate); f(root,'sRate').addEventListener('input', fromRate); f(root,'sAmt').addEventListener('input', fromAmt);
+      }
       f(root,'sJeep').addEventListener('change', hint); f(root,'sDate').addEventListener('change', hint);
       hint();
       f(root,'sSave').onclick = function(){
-        var k = num(f(root,'sKg').value), a = num(f(root,'sAmt').value);
-        var ok_ = s ? 0 : num(f(root,'sOKg').value), or_ = s ? 0 : num(f(root,'sORate').value);
-        if(k <= 0 && ok_ <= 0){ toast('Enter the weight sold'); return; }
-        if(k > 0 && a <= 0){ toast('Enter rate or amount'); return; }
-        if(ok_ > 0 && or_ <= 0){ toast('Enter the old stock rate'); return; }
         var rec = s || { id:uid() };
         rec.date = f(root,'sDate').value || date; rec.jeepId = f(root,'sJeep').value;
-        if(k > 0){
+        if(s){
+          var k = num(f(root,'sKg').value), a = num(f(root,'sAmt').value);
+          if(k <= 0){ toast('Enter the weight sold'); return; }
+          if(a <= 0){ toast('Enter rate or amount'); return; }
           rec.birds = Math.round(num(f(root,'sBirds').value)); rec.kg = k; rec.amount = r2(a); rec.rate = r2(a / k);
-          if(!s){ rec.cash = 0; rec.online = 0; rec.udhar = 0; }
           upsert('sales', rec);
+        } else {
+          var ls = lines().filter(function(l){ return l.k > 0; });
+          var ok_ = num(f(root,'sOKg').value), or_ = num(f(root,'sORate').value);
+          if(!ls.length && ok_ <= 0){ toast('Enter the weight sold'); return; }
+          if(ls.some(function(l){ return l.r <= 0; })){ toast('Enter the rate for every client'); return; }
+          if(ok_ > 0 && or_ <= 0){ toast('Enter the old stock rate'); return; }
+          ls.forEach(function(l){ upsert('sales', { id:uid(), date:rec.date, jeepId:rec.jeepId, birds:0, kg:l.k, rate:l.r, amount:l.a, cash:0, online:0, udhar:0 }); });
+          if(ok_ > 0) upsert('sales', { id:uid(), date:rec.date, jeepId:rec.jeepId, birds:0, kg:ok_, rate:or_, amount:r2(ok_*or_), cash:0, online:0, udhar:0, old:true });
         }
-        if(ok_ > 0) upsert('sales', { id:uid(), date:rec.date, jeepId:rec.jeepId, birds:0, kg:ok_, rate:or_, amount:r2(ok_*or_), cash:0, online:0, udhar:0, old:true });
         closeSheet();
         var o = jeepDay(rec.jeepId, rec.date);
         toast(o.over ? 'Saved — loss '+o.lossPct+'% is above the ideal '+allowPct()+'%!' : 'Sale saved'); render();
       };
       if(s) f(root,'sDel').onclick = function(){ removeRec('sales', s.id, 'sale'); };
-      f(root,'sKg').focus();
+      (s ? f(root,'sKg') : root.querySelector('.s-line .lk')).focus();
     });
   }
 
