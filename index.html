@@ -401,7 +401,7 @@
   var COLLS = ['clients','jeeps','trucks','farmPays','loads','sales','receipts','dead','stock','handovers','expenses','transfers','workers','attendance'];
 
   function defaultDB(){
-    var d = { settings:{ company:'Aryan Traders', lossPct:1, dressPct:70, openingCash:0, openingBank:0, openingFridge:0 }, rates:{} };
+    var d = { settings:{ company:'Aryan Traders', idealLossPct:4.5, truckLossPct:1, dressPct:70, openingCash:0, openingBank:0, openingFridge:0 }, rates:{} };
     COLLS.forEach(function(c){ d[c] = []; });
     return d;
   }
@@ -672,7 +672,9 @@
     return Object.keys(s).sort();
   }
   /* Ideal weight loss: 1 kg per 100 kg unless changed in Settings. */
-  function allowPct(){ var p = db.settings.lossPct; return p==null || p==='' ? 1 : num(p); }
+  /* idealLossPct replaced lossPct (old default 1), which may still sit in saved settings and is ignored. */
+  function allowPct(){ var p = db.settings.idealLossPct; return p==null || p==='' ? 4.5 : num(p); }
+  function truckPct(){ var p = db.settings.truckLossPct; return p==null || p==='' ? 1 : num(p); }
   function dressPct(){ var p = db.settings.dressPct; return p==null || p==='' ? 70 : num(p); }
   function isDressed(s){ return s.kind==='dressed'; }
   function isFarmSale(s){ return s.kind==='farm'; }
@@ -735,6 +737,18 @@
   function truckExpTotal(t){ return r2(sum(truckExps(t), 'a')); }
   function truckDead(t){ return db.dead.find(function(x){ return x.id==='dt_'+t.id; }); }
 
+  /* Weight change found when the truck is unloaded at our farm, dead birds not
+     included: t.unloadDiff is − for a loss, + for a gain, missing if not entered.
+     The farm is still paid on the bill weight; only our stock changes. */
+  function truckDiff(t){ return num(t.unloadDiff); }
+  function truckNet(t){ var td = truckDead(t); return r2(num(t.kg) - (td ? num(td.kg) : 0) + truckDiff(t)); }
+  function truckLoss(billKg, diff){
+    var o = { lossK:r2(Math.max(0, -diff)), gainK:r2(Math.max(0, diff)), allowK:r2(billKg * truckPct() / 100) };
+    o.pct = billKg > 0 ? r2(Math.abs(diff) / billKg * 100) : 0;
+    o.extraK = r2(o.lossK - o.allowK); o.over = o.extraK > 0.004;
+    return o;
+  }
+
   /* ================= dead birds → dressing → fridge =================
      Every dead entry says where it came from: the truck on arrival, the farm
      stock, or a jeep that brought it back. Its weight is taken off that
@@ -758,7 +772,7 @@
   }
 
   /* ================= farm stock (weight) =================
-     Left at farm = left from before + truck in − dead in truck
+     Left at farm = left from before + truck in − dead in truck ± weight change on unloading
                     − loaded into jeeps + returned alive − died at farm.
      Whatever is left carries over to the next day automatically. A weighed
      count that day (optional) replaces the figure; the gap is farm loss. */
@@ -773,13 +787,13 @@
       oldLoadK: r2(sum(loads,'oldKg')), oldFsK: r2(sum(fs,'oldKg') + sum(lv,'oldKg')),
       lvB: sum(lv,'birds'), lvK: r2(sum(lv,'kg')), fsB: sum(fs,'birds'), fsK: r2(sum(fs,'kg')), fsAmt: r2(sum(fs,'amount')), fs: fs,
       open: open,
-      inB: sum(tr,'birds'), inK: r2(sum(tr,'kg')),
+      inB: sum(tr,'birds'), inK: r2(sum(tr,'kg')), diffK: r2(sum(tr, truckDiff)),
       tdB: sum(td,'birds'), tdK: r2(sum(td,'kg')),
       loadB: sum(loads,'birds'), loadK: r2(sum(loads,'kg')),
       retB: sum(rets,'birds'), retK: r2(sum(rets,'kg')),
       fdB: sum(fd,'birds'), fdK: r2(sum(fd,'kg'))
     };
-    o.availB = open.birds + o.inB - o.tdB; o.availK = r2(open.kg + o.inK - o.tdK);
+    o.availB = open.birds + o.inB - o.tdB; o.availK = r2(open.kg + o.inK - o.tdK + o.diffK);
     o.exp = { birds: o.availB - o.loadB + o.retB - o.fdB - o.lvB - o.fsB, kg: r2(o.availK - o.loadK + o.retK - o.fdK - o.lvK - o.fsK) };
     o.oldLeft = r2(open.kg - o.oldLoadK - o.oldFsK);
     o.birdsKnown = ld.concat(td, fd, lv, fs).every(function(x){ return num(x.birds) > 0 || !(num(x.kg) > 0); }) && open.birds >= 0;
@@ -918,7 +932,7 @@
     dressSalesAll().forEach(function(s){ if(s.mode==='gpay' && pred(s)) out.push({ coll:'sales', rec:s, date:s.date, amt:num(s.amount), label:s.shop||'Shop', sub:'Dressed chicken' }); });
     farmSalesAll().forEach(function(s){ if(s.mode==='gpay' && pred(s)){ var c = clientById(s.clientId); out.push({ coll:'sales', rec:s, date:s.date, amt:num(s.amount), label:c?c.name:'Farm sale', sub:'Sold at farm' }); } });
     db.receipts.forEach(function(r){ if(bankMode(r.mode) && !isGiven(r) && pred(r)){ var c = clientById(r.clientId); out.push({ coll:'receipts', rec:r, date:r.date, amt:num(r.amount), label:c?c.name:'Payment', sub:r.mode==='bank'?'Udhar paid — RTGS / bank':'Udhar paid — GPay' }); } });
-    db.transfers.forEach(function(t){ if(isGpayMove(t) && pred(t)) out.push({ coll:'transfers', rec:t, date:t.date, amt:num(t.amount), label:'GPay received', sub:t.note||'entered for the day' }); });
+    db.transfers.forEach(function(t){ if(isGpayMove(t) && pred(t)) out.push({ coll:'transfers', rec:t, date:t.date, amt:num(t.amount), label:t.note||'GPay received', sub:t.note?'GPay received':'entered for the day' }); });
     return out.sort(function(a,b){ return byDateDesc(a,b) || b.amt - a.amt; });
   }
   function gpayPending(){ return gpayItems(function(){ return true; }).filter(function(g){ return !g.rec.gpayOk; }); }
@@ -959,7 +973,7 @@
     var ld = db.loads.filter(M), dall = db.dead.filter(M), dd = dall.filter(function(x){ return !isLive(x); }), fs = farmSalesAll().filter(M);
     var r = {
       farmSaleK: r2(sum(fs,'kg')), farmSaleAmt: r2(sum(fs,'amount')), liveK: r2(sum(dall.filter(isLive),'kg')),
-      trucks: tr.length, buyK: r2(sum(tr,'kg')), buyAmt: r2(sum(tr,'amount')), truckExp: r2(sum(tr, truckExpTotal)),
+      trucks: tr.length, truckDiffK: r2(sum(tr, truckDiff)), buyK: r2(sum(tr,'kg')), buyAmt: r2(sum(tr,'amount')), truckExp: r2(sum(tr, truckExpTotal)),
       sellK: r2(sum(js,'kg')), sellAmt: r2(sum(js,'amount')),
       dressK: r2(sum(ds,'kg')), dressAmt: r2(sum(ds,'amount')),
       deadK: r2(sum(dd,'kg')), deadB: sum(dd,'birds'), dressedIn: r2(sum(dall, dressedKg)),
@@ -1164,6 +1178,8 @@
   function act(k, icon, label, cls){ return '<button class="act '+(cls||'')+'" data-act="'+k+'"><span class="ic">'+ICONS[icon]+'</span>'+label+'</button>'; }
   function ms(label, val, cls){ return '<div class="ms '+(cls||'')+'"><span>'+label+'</span><b class="num">'+val+'</b></div>'; }
   function mt(label, val, cls){ return '<div class="ms total"><span>'+label+'</span><b class="num '+(cls||'')+'">'+val+'</b></div>'; }
+  function diffRow(k){ return !k ? '' : k < 0 ? ms('− Truck weight loss <small>on unloading</small>', kg(-k)) : ms('+ Truck weight gain <small>on unloading</small>', kg(k)); }
+  function diffTxt(k){ return !k ? '—' : (k < 0 ? '−' : '+') + kgN(Math.abs(k)); }
   function bk(o){ return (o.birds ? esc(birds(o.birds))+' · ' : '') + kg(o.kg); }
   function kpi(label, val, sub, cls, vcls){ return '<div class="kpi-card '+(cls||'')+'"><div class="kpi-label">'+esc(label)+'</div><div class="kpi-value num '+(vcls||'')+'">'+val+'</div><div class="kpi-sub">'+esc(sub||'')+'</div></div>'; }
   /* Which stock an entry came from: 1 today's truck, 2 previous day's leftover, 3 both (then how much). */
@@ -1223,6 +1239,10 @@
     jd.forEach(function(x){
       if(x.o.over) html += '<div class="alert"><span><b>'+esc(x.j.name)+': weight loss '+kg(x.o.lossK)+' ('+x.o.lossPct+'%)</b> — ideal is '+kg(x.o.allowK)+' ('+allowPct()+'%). '+kg(x.o.extraK)+' extra lost ≈ '+money(x.o.extraVal)+'.</span><span class="al-go" data-goto="jeeps">Check</span></div>';
     });
+    db.trucks.filter(onDate(d)).forEach(function(t){
+      var tl = truckLoss(num(t.kg), truckDiff(t));
+      if(tl.over) html += '<div class="alert"><span><b>Truck'+(t.farm?' — '+esc(t.farm):'')+': weight loss '+kg(tl.lossK)+' ('+tl.pct+'%)</b> — ideal is '+kg(tl.allowK)+' ('+truckPct()+'%). '+kg(tl.extraK)+' extra lost ≈ '+money(tl.extraK*num(t.rate))+'.</span><span class="al-go" data-goto="truck">Check</span></div>';
+    });
     var rp = ratePending();
     if(rp.length) html += '<div class="alert info"><span><b>'+rp.length+' entr'+(rp.length===1?'y':'ies')+' given without a rate.</b> Add the rate so the sale and udhar are counted.</span><span class="al-go" data-goto="fridge">Fill</span></div>';
     if(gpAmt) html += '<div class="alert info"><span><b>'+money(gpAmt)+' GPay not yet checked</b> in your bank account ('+gp.length+' payment'+(gp.length===1?'':'s')+').</span><span class="al-go" data-goto="cash">Tally</span></div>';
@@ -1234,7 +1254,7 @@
 
     var stock = '<div class="section-title">Farm stock <span class="st-sub">weight</span></div><div class="card">' +
       ms('Left at farm from before', bk(st.open)) + ms('+ Truck in', bk({birds:st.inB, kg:st.inK})) +
-      (st.tdK ? ms('− Dead in truck <small>to dressing</small>', bk({birds:st.tdB, kg:st.tdK})) : '') +
+      (st.tdK ? ms('− Dead in truck <small>to dressing</small>', bk({birds:st.tdB, kg:st.tdK})) : '') + diffRow(st.diffK) +
       ms('− Loaded into jeeps', bk({birds:st.loadB, kg:st.loadK})) +
       (st.retK ? ms('+ Returned alive by jeeps', bk({birds:st.retB, kg:st.retK})) : '') +
       (st.fsK ? ms('− Live given to shops / clients', bk({birds:st.fsB, kg:st.fsK})) : '') +
@@ -1255,11 +1275,10 @@
     var fl = flows(onDate(d)), openBal = balances(addDays(d, -1));
     var coll = r2(fl.collCash + fl.collGpay), expC = r2(fl.truckExp + fl.expCash), net = r2(coll - expC - fl.collGpay);
     var money_ = '<div class="section-title">Cash today <button data-goto="cash">Cash book</button></div><div class="card">' +
-      ms('Cash collected <small>drivers, shop, farm sale, udhar paid</small>', money(fl.collCash)) +
-      ms('+ GPay / online collected', money(fl.collGpay)) +
-      mt('Total collection', money(coll)) +
+      ms('Total received <small>drivers, shop, farm sale, udhar paid</small>', money(coll)) +
+      ms('− GPay in this total <small>it is in the bank</small>', money(fl.collGpay)) +
+      mt('Cash received', money(fl.collCash)) +
       ms('− Expenses paid in cash <small>labour, petrol, truck…</small>', money(expC)) +
-      ms('− GPay <small>already in the bank</small>', money(fl.collGpay)) +
       mt('Net cash today', money(net), net < 0 ? 'bad' : 'good') +
       ms('+ Counter cash from yesterday', money(openBal.cash)) +
       (fl.farmCash ? ms('− Paid to farms in cash', money(fl.farmCash)) : '') +
@@ -1311,10 +1330,12 @@
     var left = '<div class="section-title">Truck arrival <button id="addTruck">+ Truck</button></div>';
     if(!today.length) left += emptyState('No truck on '+dateShort(d), 'Tap + Truck when the truck arrives.');
     today.forEach(function(t){
-      var ex = truckExps(t), td = truckDead(t), dK = td ? num(td.kg) : 0, dB = td ? num(td.birds) : 0;
+      var ex = truckExps(t), td = truckDead(t), dK = td ? num(td.kg) : 0, dB = td ? num(td.birds) : 0, net = truckNet(t), df = truckDiff(t), tl = truckLoss(num(t.kg), df), hasDf = t.unloadDiff != null;
       left += '<div class="card" style="margin-bottom:10px;"><div class="card-h"><h3>'+esc(t.farm||'Truck')+'</h3><button class="link" data-truck="'+t.id+'">Edit</button></div>' +
-        ms('Weight on bill', bk(t)) + (dK ? ms('− Dead in truck <small>sent to dressing</small>', bk({birds:dB, kg:dK})) : '') +
-        mt('Net live chicken received', bk({birds:num(t.birds)-dB, kg:num(t.kg)-dK})) +
+        ms('Weight on bill', bk(t)) + (dK ? ms('− Dead in truck <small>sent to dressing</small>', bk({birds:dB, kg:dK})) : '') + diffRow(df) +
+        mt('Net live chicken received', bk({birds:num(t.birds)-dB, kg:net})) +
+        '<div class="wt2" style="margin:10px 0;">' + wbox('Ideal truck loss ('+truckPct()+'%)', kg(tl.allowK), truckPct()+' kg per 100 kg') +
+        wbox(df > 0 ? 'Weight gain' : 'Actual loss', hasDf ? kg(Math.abs(df)) : '—', hasDf ? tl.pct+'% of bill'+(tl.over ? ' · '+kgN(tl.extraK)+' kg extra' : '') : 'tap Edit to enter', hasDf ? (tl.over ? 'bad' : 'good') : '') + '</div>' +
         ms('Chicken cost <small>'+kg(t.kg)+' × '+money(t.rate)+'</small>', money(t.amount)) +
         ms('Paid to farm now <small>'+(t.payMode==='bank'?'bank':'cash')+'</small>', money(t.paid)) +
         '<div class="blk-t">Truck expenses (cash)</div>' +
@@ -1323,12 +1344,12 @@
         (num(t.given) ? ms('Cash given to truck driver', money(t.given)) +
           (num(t.given) - truckExpTotal(t) >= 0 ? ms('Back to cash <small>added to your cash by itself</small>', money(num(t.given) - truckExpTotal(t)), 'ok')
             : ms('Driver spent extra <small>paid from your cash</small>', money(truckExpTotal(t) - num(t.given)), 'hl')) : '') +
-        ms('Cost per kg with expenses', num(t.kg)-dK > 0 ? money((num(t.amount)+truckExpTotal(t))/(num(t.kg)-dK)) : '—') + '</div>';
+        ms('Cost per kg with expenses', net > 0 ? money((num(t.amount)+truckExpTotal(t))/net) : '—') + '</div>';
     });
     var dl = dayLoss(d);
     left += '<div class="section-title">Farm stock <span class="st-sub">live weight</span> <button id="addFs">+ Farm sale</button></div><div class="card">' +
       ms('Left at farm from before', bk(st.open)) + ms('+ Truck in', bk({birds:st.inB, kg:st.inK})) +
-      (st.tdK ? ms('− Dead in truck <small>to dressing</small>', bk({birds:st.tdB, kg:st.tdK})) : '') + mt('Live weight available', bk({birds:st.availB, kg:st.availK})) +
+      (st.tdK ? ms('− Dead in truck <small>to dressing</small>', bk({birds:st.tdB, kg:st.tdK})) : '') + diffRow(st.diffK) + mt('Live weight available', bk({birds:st.availB, kg:st.availK})) +
       ms('− Loaded into jeeps', bk({birds:st.loadB, kg:st.loadK})) + (st.retK ? ms('+ Returned alive', bk({birds:st.retB, kg:st.retK})) : '') +
       ms('− Live given to shops / clients', bk({birds:st.fsB, kg:st.fsK})) +
       (st.lvK ? ms('− Taken for dressing <small>alive + dead</small>', bk({birds:st.lvB, kg:st.lvK})) : '') +
@@ -1344,7 +1365,7 @@
       ms('→ Loaded into jeeps today', kg(st.oldLoadK)) + ms('→ To shops / clients today', kg(st.oldFsK)) +
       mt('Previous day’s stock still left', st.oldLeft > 0.004 ? kg(st.oldLeft) : 'Nil ✓', st.oldLeft > 0.004 ? 'bad' : 'good') +
       (st.oldLeft > 0.004 ? '<p class="hint" style="padding:6px 0 4px;">When you load a jeep or give to a shop / client, pick “2 · Previous day’s” (or 3 · Both) so this comes to nil.</p>' : '') + '</div>';
-    left += '<div class="section-title">Weight loss — whole day</div><div class="card" style="padding-bottom:12px;"><div class="wt2">' +
+    left += '<div class="section-title">Jeep weight loss — whole day</div><div class="card" style="padding-bottom:12px;"><div class="wt2">' +
       wbox('Weight gone', kg(dl.goneK), 'with jeeps, after returns &amp; dead') +
       wbox('Weight we got', dl.n ? kg(dl.gotK) : '—', dl.n ? 'sold by jeeps' : 'no jeep sale yet') +
       wbox('Ideal loss ('+allowPct()+'%)', kg(dl.idealK), allowPct()+' kg per 100 kg') +
@@ -1353,9 +1374,9 @@
 
     var M = inMonth(ym), trucks = db.trucks.filter(M).sort(byDateDesc);
     var right = '<div class="section-title">Trucks — '+esc(monthLabel(ym))+'</div>';
-    right += trucks.length ? table(['Date','Farm','Kg','Cost ₹','Expenses ₹','Paid ₹'],
-      trucks.map(function(t){ return { attr:'data-truck="'+t.id+'" style="cursor:pointer"', cells:[esc(dateShort(t.date)), esc(t.farm||'—'), kgN(t.kg), money(t.amount), money(truckExpTotal(t)), {v:money(t.paid), cls:num(t.paid) < num(t.amount)-0.5 ? 'bad':''}] }; }),
-      ['Total', trucks.length+' trucks', kgN(sum(trucks,'kg')), money(sum(trucks,'amount')), money(sum(trucks, truckExpTotal)), money(sum(trucks,'paid'))]) : emptyState('No trucks this month', '');
+    right += trucks.length ? table(['Date','Farm','Kg','Loss / gain kg','Cost ₹','Expenses ₹','Paid ₹'],
+      trucks.map(function(t){ return { attr:'data-truck="'+t.id+'" style="cursor:pointer"', cells:[esc(dateShort(t.date)), esc(t.farm||'—'), kgN(t.kg), {v:diffTxt(truckDiff(t)), cls:truckLoss(num(t.kg), truckDiff(t)).over ? 'bad' : ''}, money(t.amount), money(truckExpTotal(t)), {v:money(t.paid), cls:num(t.paid) < num(t.amount)-0.5 ? 'bad':''}] }; }),
+      ['Total', trucks.length+' trucks', kgN(sum(trucks,'kg')), diffTxt(r2(sum(trucks, truckDiff))), money(sum(trucks,'amount')), money(sum(trucks, truckExpTotal)), money(sum(trucks,'paid'))]) : emptyState('No trucks this month', '');
     var fbal = farmBalances();
     right += '<div class="section-title">Owed to farms <button id="payFarm">Pay farm</button></div>';
     if(!fbal.length) right += '<div class="card"><div class="ms"><span>Nothing pending</span><b>—</b></div></div>';
@@ -1371,9 +1392,9 @@
     }
     var sd = stockSeries().dates.filter(function(x){ return x.slice(0,7)===ym; }).reverse();
     if(sd.length){
-      right += '<div class="section-title">Where the weight went — '+esc(monthLabel(ym))+'</div>' + table(['Date','From before','Truck in','To jeeps','To clients','Dressing','Left at farm'],
-        sd.map(function(x){ var o = stockOn(x); return ['<a data-goday="'+x+'" style="cursor:pointer;font-weight:700;text-decoration:underline">'+esc(dateShort(x))+'</a>', kgN(o.open.kg), kgN(o.inK), kgN(o.loadK - o.retK), kgN(o.fsK), kgN(o.tdK + o.fdK + o.lvK), kgN(o.close.kg)]; }),
-        ['Total', '', kgN(sum(sd, function(x){ return stockOn(x).inK; })), kgN(sum(sd, function(x){ var o = stockOn(x); return o.loadK - o.retK; })), kgN(sum(sd, function(x){ return stockOn(x).fsK; })), kgN(sum(sd, function(x){ var o = stockOn(x); return o.tdK + o.fdK + o.lvK; })), '']) +
+      right += '<div class="section-title">Where the weight went — '+esc(monthLabel(ym))+'</div>' + table(['Date','From before','Truck in','Truck loss / gain','To jeeps','To clients','Dressing','Left at farm'],
+        sd.map(function(x){ var o = stockOn(x); return ['<a data-goday="'+x+'" style="cursor:pointer;font-weight:700;text-decoration:underline">'+esc(dateShort(x))+'</a>', kgN(o.open.kg), kgN(o.inK), diffTxt(o.diffK), kgN(o.loadK - o.retK), kgN(o.fsK), kgN(o.tdK + o.fdK + o.lvK), kgN(o.close.kg)]; }),
+        ['Total', '', kgN(sum(sd, function(x){ return stockOn(x).inK; })), diffTxt(r2(sum(sd, function(x){ return stockOn(x).diffK; }))), kgN(sum(sd, function(x){ var o = stockOn(x); return o.loadK - o.retK; })), kgN(sum(sd, function(x){ return stockOn(x).fsK; })), kgN(sum(sd, function(x){ var o = stockOn(x); return o.tdK + o.fdK + o.lvK; })), '']) +
         '<p class="hint" style="margin-top:8px;">All in kg, live weight. Dressing = everything taken for the shop + other dead birds.</p>';
       var od = sd.filter(function(x){ var o = stockOn(x); return o.open.kg > 0.004 || o.oldLoadK || o.oldFsK; });
       if(od.length) right += '<div class="section-title">Previous day’s stock — '+esc(monthLabel(ym))+'</div>' + table(['Date','Left from previous day','To jeeps','To shops / clients','Still left'],
@@ -1409,7 +1430,12 @@
       '<div class="field"><label>Chicken cost</label><input type="number" id="tAmt" readonly></div></div>' +
       '<div class="field-row"><div class="field"><label>Dead in truck — birds</label><input type="number" id="tdBirds" inputmode="numeric" enterkeyhint="next" value="'+(td&&td.birds?td.birds:'')+'" placeholder="0"></div>' +
       '<div class="field"><label>Dead — weight (kg)</label><input type="number" id="tdKg" inputmode="decimal" enterkeyhint="next" value="'+(td&&td.kg?td.kg:'')+'" placeholder="0"></div></div>' +
-      '<div class="hint" style="margin:-6px 0 14px;">Dead birds are taken off the farm stock and go to dressing (Fridge tab).</div>' +
+      '<div class="hint" style="margin:-6px 0 14px;">Dead birds are taken off the farm stock and go to dressing (Shop tab).</div>' +
+      '<div class="field"><label>After unloading at our farm</label>'+segmented('tDiffT', [['loss','Weight loss'],['gain','Weight gain']], t && truckDiff(t) > 0 ? 'gain' : 'loss')+'</div>' +
+      '<div class="field"><label id="tDiffL">Total weight loss (kg)</label><input type="number" id="tDiff" inputmode="decimal" enterkeyhint="next" step="0.01" min="0" value="'+(t&&t.unloadDiff!=null?Math.abs(truckDiff(t)):'')+'" placeholder="0"></div>' +
+      '<div class="calc-line"><span id="tLossL"></span><b class="num" id="tLossV"></b></div>' +
+      '<div class="calc-line"><span>Live weight added to farm stock</span><b class="num" id="tNet"></b></div>' +
+      '<div class="hint" style="margin:-6px 0 14px;">Don’t count dead birds here, they are entered above. You still pay the farm on the bill weight.</div>' +
       '<div class="field"><label>Truck expenses (paid in cash)</label><div id="tExps"></div>' +
       '<div class="chips" style="margin:4px 0 0;" id="tPresets">'+TRUCK_EXP_PRESETS.map(function(n){ return '<button type="button" class="chip sm" data-pre="'+esc(n)+'">+ '+esc(n)+'</button>'; }).join('')+'</div></div>' +
       '<div class="calc-line"><span>Total truck expenses</span><b class="num" id="tExpTot"></b></div>' +
@@ -1442,12 +1468,25 @@
         var ins = box.querySelectorAll('.a'); ins[ins.length-1].focus();
       }; });
       function calc(){ f(root,'tAmt').value = r2(num(f(root,'tKg').value) * num(f(root,'tRate').value)); }
+      var diffT = wireSeg(root, 'tDiffT', function(){ loss(); });
+      function diff(){ var v = r2(Math.abs(num(f(root,'tDiff').value))); return diffT()==='gain' ? v : -v; }
+      function loss(){
+        var k = num(f(root,'tKg').value), df = diff(), tl = truckLoss(k, df), gain = diffT()==='gain';
+        f(root,'tDiffL').textContent = gain ? 'Total weight gain (kg)' : 'Total weight loss (kg)';
+        f(root,'tLossL').textContent = 'Ideal loss '+kg(tl.allowK)+' ('+truckPct()+'%)';
+        f(root,'tLossV').textContent = f(root,'tDiff').value==='' ? '—' : gain ? 'Gain '+tl.pct+'%' : 'Loss '+tl.pct+'%'+(tl.over ? ' — '+kg(tl.extraK)+' extra' : ' OK');
+        f(root,'tLossV').classList.toggle('bad', tl.over);
+        f(root,'tNet').textContent = kg(k - num(f(root,'tdKg').value) + df);
+      }
+      ['tKg','tdKg','tDiff'].forEach(function(i){ f(root,i).addEventListener('input', loss); });
       ['tKg','tRate'].forEach(function(i){ f(root,i).addEventListener('input', calc); });
-      calc();
+      calc(); loss();
       f(root,'tSave').onclick = function(){
         var kgV = num(f(root,'tKg').value);
         if(kgV <= 0){ toast('Enter the weight'); return; }
+        if(kgV - num(f(root,'tdKg').value) + diff() < 0){ toast('Dead + weight loss is more than the truck weight'); return; }
         var rec = t || { id:uid() };
+        if(f(root,'tDiff').value==='') delete rec.unloadDiff; else rec.unloadDiff = diff();
         rec.date = f(root,'tDate').value || state.date; rec.farm = f(root,'tFarm').value.trim();
         rec.birds = Math.round(num(f(root,'tBirds').value)); rec.kg = kgV; rec.rate = num(f(root,'tRate').value);
         rec.amount = r2(rec.kg * rec.rate);
@@ -1465,7 +1504,8 @@
           if(autoDress) dr.dressedKg = r2(dK * dressPct() / 100);
           upsert('dead', dr);
         } else if(old) removeNow('dead', old.id);
-        closeSheet(); toast('Truck saved'); render();
+        var tl = truckLoss(rec.kg, truckDiff(rec));
+        closeSheet(); toast(tl.over ? 'Saved — truck loss '+tl.pct+'% is above the ideal '+truckPct()+'%!' : 'Truck saved'); render();
       };
       if(t) f(root,'tDel').onclick = function(){ removeRec('trucks', t.id, 'truck', function(){ var od = truckDead(t); if(od) removeNow('dead', od.id); }); };
     });
@@ -1516,7 +1556,7 @@
       html += '<div class="blk-t">Money (driver account)</div>' +
         ms('Old udhar from before', money(o.open)) +
         ms('+ Today’s sale <small>'+kg(o.soldK)+(o.soldK?' @ '+money(o.rate)+'/kg':'')+'</small>', money(o.amt)) +
-        ms('− Cash received', money(o.cashIn)) + ms('− GPay received <small>check in bank</small>', money(o.gpayIn)) +
+        ms('− Total received'+(o.gpayIn ? ' <small>of which GPay '+money(o.gpayIn)+'</small>' : ''), money(o.recv)) +
         (o.exp ? ms('− Spent by driver <small>diesel etc.</small>', money(o.exp)) : '') +
         mt('Udhar → carried to tomorrow', money(o.close), o.close > 0.5 ? 'bad' : 'good');
       var fx = jeepFixed(j), fxOn = fixedOn(j.id, d);
@@ -2541,7 +2581,65 @@
     });
   }
 
+  /* Several GPay payments in one go: one line each, Enter opens the next.
+     They are part of the money already entered as received, so the day's total
+     does not change — only how much of it is cash and how much is in the bank. */
+  function openGpayLines(){
+    var d0 = state.date;
+    var html = '<h2>GPay Received</h2>' +
+      '<div class="field"><label>Date</label><input type="date" id="glDate" value="'+d0+'"></div>' +
+      '<div class="blk-t" style="margin:0 0 8px;">Each GPay payment</div><div id="glLines"></div>' +
+      '<button class="btn btn-ghost" id="glAdd" style="margin-bottom:14px;">+ Add another GPay</button>' +
+      '<div class="card" id="glTot" style="margin-bottom:13px;"></div>' +
+      '<p class="hint" style="margin:-4px 0 12px;">Type the amount and press Enter — the next one opens. Press Enter on an empty amount to save. The name is optional. GPay is part of the total received, not extra. Don’t enter a payment here if you already put it in “of which GPay” in Money from driver, or saved a sale or udhar payment as GPay.</p>' +
+      '<div class="btn-row"><button class="btn btn-primary" id="glSave">Save</button></div>';
+    openSheet(html, function(root){
+      var box = f(root,'glLines');
+      function day(){ return f(root,'glDate').value || d0; }
+      function lines(){ return Array.prototype.map.call(box.querySelectorAll('.g-line'), function(el){ return { n:el.querySelector('.gn').value.trim(), a:r2(el.querySelector('.ga').value) }; }); }
+      function tot(){
+        var fl = flows(onDate(day())), ls = lines().filter(function(l){ return l.a > 0; }), g = r2(sum(ls,'a')), left = r2(fl.collCash - g);
+        f(root,'glTot').innerHTML = ms('GPay in this list <small>'+ls.length+' payment'+(ls.length===1?'':'s')+'</small>', money(g)) +
+          (fl.collGpay ? ms('+ GPay already entered this day', money(fl.collGpay)) : '') +
+          mt('GPay total', money(fl.collGpay + g)) +
+          ms('Total received this day', money(fl.collCash + fl.collGpay)) +
+          mt('Cash out of this total', money(left), left < 0 ? 'bad' : '') +
+          (left < 0 ? '<p class="hint bad" id="glWarn">GPay is more than the money entered as received. Enter the rest of the money received too, or check the amounts.</p>' : '');
+      }
+      function addLine(focus){
+        var el = document.createElement('div'), n = box.children.length + 1; el.className = 'g-line';
+        el.innerHTML = '<div class="field-row"><div class="field"><label>GPay '+n+' — from (optional)</label><input type="text" class="gn" enterkeyhint="next" placeholder="Name"></div>' +
+          '<div class="field"><label>Amount ₹</label><input type="number" class="ga" inputmode="decimal" enterkeyhint="next" step="0.01"></div></div>';
+        box.appendChild(el);
+        el.querySelector('.ga').addEventListener('input', tot);
+        if(focus) el.querySelector('.ga').focus();
+      }
+      addLine(false); tot();
+      f(root,'glAdd').onclick = function(){ addLine(true); };
+      f(root,'glDate').addEventListener('change', tot);
+      box.addEventListener('keydown', function(e){
+        if(e.key !== 'Enter') return;
+        var el = e.target.closest('.g-line'); if(!el) return;
+        e.preventDefault(); e.stopPropagation();
+        if(e.target.classList.contains('gn')){ el.querySelector('.ga').focus(); return; }
+        var next = el.nextElementSibling;
+        if(next) next.querySelector('.ga').focus();
+        else if(num(e.target.value) > 0) addLine(true);
+        else if(lines().some(function(l){ return l.a > 0; })) f(root,'glSave').click();
+      });
+      f(root,'glSave').onclick = function(){
+        var all = lines(), ls = all.filter(function(l){ return l.a > 0; }), d = day();
+        if(all.some(function(l){ return l.a < 0 || (l.n && l.a <= 0); })){ toast('Enter the amount for every name'); return; }
+        if(!ls.length){ toast('Enter the GPay amount'); return; }
+        ls.forEach(function(l){ upsert('transfers', { id:uid(), dir:'c2b', kind:'gpay', gpayOk:false, date:d, amount:l.a, note:l.n }); });
+        closeSheet(); toast('Saved — GPay total '+money(flows(onDate(d)).collGpay)); render();
+      };
+      box.querySelector('.ga').focus();
+    });
+  }
+
   function openGpayForm(id){
+    if(!id) return openGpayLines();
     var t = id ? db.transfers.find(function(x){ return x.id===id; }) : null;
     var d0 = t ? t.date : state.date, fl = flows(onDate(d0)), cashRecv = r2(fl.collCash + (t ? num(t.amount) : 0));
     var html = '<h2>'+(t?'Edit ':'')+'GPay Received</h2>' +
@@ -2871,7 +2969,7 @@
         ms('− House expenses', money(r.house)) +
         mt('Left after house', money(r.net), r.net>=0?'good':'bad') + '</div>';
       var side = '<div class="section-title">Weight</div><div class="card">' +
-        ms('Bought ('+r.trucks+' truck'+(r.trucks===1?'':'s')+')', kg(r.buyK)) + ms('Loaded into jeeps', kg(r.loadK)) +
+        ms('Bought ('+r.trucks+' truck'+(r.trucks===1?'':'s')+')', kg(r.buyK)) + diffRow(r.truckDiffK) + ms('Loaded into jeeps', kg(r.loadK)) +
         ms('Returned alive', kg(r.retK)) + ms('Dead (all) <small>'+kg(r.dressedIn)+' dressed</small>', (r.deadB?esc(birds(r.deadB))+' · ':'')+kg(r.deadK)) +
         ms('Sold by jeeps', kg(r.sellK)) +
         (r.farmSaleK ? ms('Sold at farm to clients', kg(r.farmSaleK)) : '') + (r.liveK ? ms('Live taken for dressing', kg(r.liveK)) : '') +
@@ -3039,8 +3137,9 @@
     var s = db.settings;
     var html = '<h2>Settings</h2>' +
       '<div class="field"><label>Business name</label><input type="text" id="stName" value="'+esc(company())+'"></div>' +
-      '<div class="field-row"><div class="field"><label>Ideal weight loss % (1 = 1 kg per 100 kg)</label><input type="number" id="stAllow" inputmode="decimal" enterkeyhint="next" step="0.1" value="'+allowPct()+'"></div>' +
-      '<div class="field"><label>Dressing yield %</label><input type="number" id="stDress" inputmode="decimal" enterkeyhint="next" value="'+dressPct()+'"></div></div>' +
+      '<div class="field-row"><div class="field"><label>Jeep — ideal loss (kg per 100 kg)</label><input type="number" id="stAllow" inputmode="decimal" enterkeyhint="next" step="0.1" value="'+allowPct()+'"></div>' +
+      '<div class="field"><label>Truck — ideal loss (kg per 100 kg)</label><input type="number" id="stTruck" inputmode="decimal" enterkeyhint="next" step="0.1" value="'+truckPct()+'"></div></div>' +
+      '<div class="field"><label>Dressing yield %</label><input type="number" id="stDress" inputmode="decimal" enterkeyhint="next" value="'+dressPct()+'"></div>' +
       '<p class="hint" style="margin:-6px 0 14px;">Loss above the ideal % shows in red (app and Excel). Dressing yield = dressed kg you get from 100 kg of chicken (used to fill in dressed weight).</p>' +
       '<div class="field-row"><div class="field"><label>Opening cash</label><input type="number" id="stCash" inputmode="decimal" enterkeyhint="next" value="'+(num(s.openingCash)||'')+'"></div>' +
       '<div class="field"><label>Opening bank</label><input type="number" id="stBank" inputmode="decimal" enterkeyhint="next" value="'+(num(s.openingBank)||'')+'"></div></div>' +
@@ -3050,7 +3149,8 @@
     openSheet(html, function(root){
       f(root,'stSave').onclick = function(){
         s.company = f(root,'stName').value.trim() || 'Aryan Traders';
-        s.lossPct = f(root,'stAllow').value==='' ? 1 : num(f(root,'stAllow').value);
+        s.idealLossPct = f(root,'stAllow').value==='' ? 4.5 : num(f(root,'stAllow').value);
+        s.truckLossPct = f(root,'stTruck').value==='' ? 1 : num(f(root,'stTruck').value);
         s.dressPct = f(root,'stDress').value==='' ? 70 : num(f(root,'stDress').value);
         s.openingCash = num(f(root,'stCash').value); s.openingBank = num(f(root,'stBank').value); s.openingFridge = num(f(root,'stFridge').value);
         saveSettings(); closeSheet(); toast('Settings saved'); render();
@@ -3158,6 +3258,7 @@
       ['Stock change at farm', r.stockChange, r2(r.openStock.kg)+' → '+r2(r.closeStock.kg)+' kg'], tot(['Margin on chicken', r.gross, '']), ['Truck expenses', -r.truckExp, '']];
     r.cats.filter(function(c){ return c.key!=='house'; }).forEach(function(c){ p.push([c.label, -c.amt, '']); });
     p.push(tot(['Business profit', r.profit, '']), ['House expenses', -r.house, ''], tot(['Left after house', r.net, '']), [],
+      ['Truck weight loss (−) / gain (+) on unloading (kg)', r.truckDiffK, 'ideal loss '+truckPct()+'% of bill'],
       ['Loaded into jeeps (kg)', r.loadK, ''], ['Returned alive (kg)', r.retK, ''], ['Dead — all sources (kg)', r.deadK, r.deadB+' birds'], ['Sold by jeeps (kg)', r.sellK, ''],
       ['Ideal jeep loss (kg)', r.allowK, A+'% of loaded'],
       { cells:['Actual jeep loss (kg)', r.jeepLossK, r.jeepLossPct+'%'+(r.over?' — ABOVE '+A+'%':' — within limit')], st:r.over?'over':'ok' });
@@ -3196,18 +3297,19 @@
     var trs = db.trucks.filter(M).sort(byDateAsc), trows = [];
     trs.forEach(function(t){
       var td = truckDead(t), ex = truckExps(t);
-      trows.push([t.date, t.farm||'', num(t.birds)||'', num(t.kg), td?num(td.kg):0, r2(num(t.kg) - (td?num(td.kg):0)), num(t.rate), num(t.amount), truckExpTotal(t), ex.map(function(x){ return x.n+': '+x.a; }).join(', '), num(t.given)||'', num(t.given) ? r2(num(t.given) - truckExpTotal(t)) : '', num(t.paid), t.payMode==='bank'?'Bank':'Cash', t.note||'']);
+      var tl = truckLoss(num(t.kg), truckDiff(t)), hasDf = t.unloadDiff != null;
+      trows.push({ st:tl.over?'over':'cell', hot:tl.over?[5,6,7]:[], cells:[t.date, t.farm||'', num(t.birds)||'', num(t.kg), td?num(td.kg):0, hasDf?truckDiff(t):'', hasDf?r2(truckDiff(t)/num(t.kg)*100):'', !hasDf?'':tl.over?'OVER LIMIT':'OK', truckNet(t), num(t.rate), num(t.amount), truckExpTotal(t), ex.map(function(x){ return x.n+': '+x.a; }).join(', '), num(t.given)||'', num(t.given) ? r2(num(t.given) - truckExpTotal(t)) : '', num(t.paid), t.payMode==='bank'?'Bank':'Cash', t.note||''] });
     });
-    trows.push(tot(['Total', trs.length+' trucks', sum(trs,'birds'), r2(sum(trs,'kg')), r2(sum(trs, function(t){ var td = truckDead(t); return td ? num(td.kg) : 0; })), r2(sum(trs,'kg') - sum(trs, function(t){ var td = truckDead(t); return td ? num(td.kg) : 0; })), '', r2(sum(trs,'amount')), r2(sum(trs, truckExpTotal)), '', r2(sum(trs,'given')), '', r2(sum(trs,'paid')), '', '']));
-    add('Trucks', ['Date','Farm','Birds','Kg on bill','Dead in truck kg','Net kg','Rate','Chicken cost ₹','Truck expenses ₹','Expense details','Given to driver ₹','Back to cash ₹','Paid now ₹','Paid from','Note'], trows, [11,16,8,10,10,10,8,13,12,40,12,12,11,9,16]);
+    trows.push(tot(['Total', trs.length+' trucks', sum(trs,'birds'), r2(sum(trs,'kg')), r2(sum(trs, function(t){ var td = truckDead(t); return td ? num(td.kg) : 0; })), r2(sum(trs, truckDiff)), '', '', r2(sum(trs, truckNet)), '', r2(sum(trs,'amount')), r2(sum(trs, truckExpTotal)), '', r2(sum(trs,'given')), '', r2(sum(trs,'paid')), '', '']));
+    add('Trucks', ['Date','Farm','Birds','Kg on bill','Dead in truck kg','Loss (−) / gain (+) kg','Loss / gain %','Check (ideal '+truckPct()+'%)','Net kg','Rate','Chicken cost ₹','Truck expenses ₹','Expense details','Given to driver ₹','Back to cash ₹','Paid now ₹','Paid from','Note'], trows, [11,16,8,10,10,12,9,13,10,8,13,12,40,12,12,11,9,16]);
 
     /* 6. Farm stock flow */
     var sd = monthDates(ym).filter(function(d){ var s = stockOn(d); return s.inK || s.loadK || s.retK || s.tdK || s.fdK || s.fsK || s.lvK || s.counted; });
     function sdSum(k){ return r2(sum(sd, function(d){ return stockOn(d)[k]; })); }
-    add('Farm stock', ['Date','Left from before kg','Truck in kg','Dead in truck kg','Loaded to jeeps kg','Returned alive kg','Sold at farm kg','Taken for dressing kg','Died at farm kg','Left at farm kg','Previous day stock → jeeps kg','Previous day stock → clients kg','Previous day stock still left kg'],
-      sd.map(function(d){ var s = stockOn(d); return [d, s.open.kg, s.inK, s.tdK, s.loadK, s.retK, s.fsK, s.lvK, s.fdK, s.close.kg, s.oldLoadK, s.oldFsK, Math.max(0, s.oldLeft)]; })
-        .concat([tot(['Total','', sdSum('inK'), sdSum('tdK'), sdSum('loadK'), sdSum('retK'), sdSum('fsK'), sdSum('lvK'), sdSum('fdK'), '', sdSum('oldLoadK'), sdSum('oldFsK'), ''])]),
-      [11,14,11,13,14,14,12,13,12,13,15,15,15], 'Live weight. Left at farm carries to the next day.');
+    add('Farm stock', ['Date','Left from before kg','Truck in kg','Dead in truck kg','Truck loss (−) / gain (+) kg','Loaded to jeeps kg','Returned alive kg','Sold at farm kg','Taken for dressing kg','Died at farm kg','Left at farm kg','Previous day stock → jeeps kg','Previous day stock → clients kg','Previous day stock still left kg'],
+      sd.map(function(d){ var s = stockOn(d); return [d, s.open.kg, s.inK, s.tdK, s.diffK, s.loadK, s.retK, s.fsK, s.lvK, s.fdK, s.close.kg, s.oldLoadK, s.oldFsK, Math.max(0, s.oldLeft)]; })
+        .concat([tot(['Total','', sdSum('inK'), sdSum('tdK'), sdSum('diffK'), sdSum('loadK'), sdSum('retK'), sdSum('fsK'), sdSum('lvK'), sdSum('fdK'), '', sdSum('oldLoadK'), sdSum('oldFsK'), ''])]),
+      [11,14,11,13,14,14,14,12,13,12,13,15,15,15], 'Live weight. Left at farm carries to the next day.');
     var fsl = farmSalesAll().filter(M).sort(byDateAsc);
     add('Farm sales', ['Date','Client','Birds','Kg','Rate','Amount ₹','Paid by'],
       fsl.map(function(x){ var c = clientById(x.clientId); return [x.date, c?c.name:'Cash sale', num(x.birds)||'', num(x.kg), num(x.rate), num(x.amount), x.mode==='udhar'?'Udhar':x.mode==='gpay'?'GPay':'Cash']; })
